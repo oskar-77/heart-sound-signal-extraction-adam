@@ -1,16 +1,10 @@
-# Heart Sound Signal Extraction with Central Filters and Adam
+# Heart Sound Signal Extraction with Central Filters, Fingerprints, and Adam
 
-مشروع منظم لمعالجة وتصنيف أصوات القلب الحقيقية باستخدام الفلاتر المركزية، نطاقات التدريب، والبصمات المحلية، مع نسخة محسنة تستخدم Adam لضبط الأوزان والمقاييس.
+مشروع لمعالجة وتصنيف أصوات القلب الحقيقية باستخدام الفلاتر المركزية والبصمات المحلية، مع مقارنة واضحة بين الإصدار الأصلي والإصدارات المحسنة. يعتمد التنفيذ على Python وNumPy وSciPy وpandas وscikit-learn وJupyter، ويطبق Adam يدوياً باستخدام NumPy.
 
-## Project summary
+## البيانات والفئات
 
-This repository contains the complete progression from the original synthetic-signal notebook to a real-audio pipeline:
-
-1. The original notebook with four synthetic filters and local-signature voting.
-2. A real-audio notebook that loads 1,000 WAV recordings, performs a stratified train/test split, and builds five real reference filters.
-3. An enhanced notebook that cleans and aligns recordings around approximately three heart beats, builds central/min/max/robust filter bands from training data, and trains a small classifier with Adam.
-
-The five classes are:
+يستخدم المشروع 1,000 ملف WAV حقيقياً، بمعدل أخذ عينات أصلي 8 kHz، موزعة بالتساوي على خمس فئات:
 
 - `AS`: Aortic Stenosis
 - `MR`: Mitral Regurgitation
@@ -18,110 +12,82 @@ The five classes are:
 - `MVP`: Mitral Valve Prolapse
 - `N`: Normal
 
-## Main result
+## أحدث تجربة: v4
 
-The executed experiment used 800 training files and 200 held-out test files, with 40 test files per class.
+يستخدم v4 تقسيمًا طبقيًا بنسبة 40% تدريب و60% اختبار، أي 80 ملف تدريب و120 ملف اختبار لكل فئة. لا تُستخدم ملفات الاختبار في بناء الفلاتر أو تدريب Adam.
 
-| Method | Test accuracy |
+| القياس | النتيجة |
 |---|---:|
-| Interval filter scores only | 41.0% |
-| Adam-optimized classifier | **78.5%** |
+| 5-fold cross-validation على التدريب | 67.0% ± 4.9% |
+| baseline للبصمات/الفواصل على الاختبار | 56.7% |
+| Adam لأوزان المقاييس على الاختبار | **57.2%** |
+| دقة التدريب النهائية | 68.5% |
 
-The training accuracy after Adam was 96.4%. The gap is reported deliberately: it suggests overfitting and motivates patient-level splitting and cross-validation in future work. This is a research result and must not be interpreted as a clinical diagnosis.
+هذه النتيجة أكثر تحفظاً من تجربة الإصدار السابق ذات تقسيم 80/20، وتوضح أن خفض بيانات التدريب مع اختبار أكبر يقلل خطر إخفاء التعميم الضعيف. عدد أخطاء v4 هو 257 من أصل 600 ملف اختبار. لا تمثل النتائج تشخيصاً طبياً.
 
-## Repository layout
+## ما الذي يفعله v4؟
+
+1. يحول التسجيل إلى mono، يزيل الانحياز البطيء، يطبع السعة، يمرر band-pass تقريبيًا 25–1000 Hz، ويحسب غلاف Hilbert وغلاف الطاقة الناعم.
+2. يحدد بداية النشاط الصوتي ويقص الصمت. يستخدم كاشف قمم مستوحى من عائلة Springer/Schmidt، مع fallback قائم على فترة غلاف الطاقة عند عدم كفاية القمم.
+3. يقدّر الفترة وBPM ومدة ثلاث نبضات، ثم يعيد أخذ العينات إلى محور زمني موحد من 1024 نقطة.
+4. يبني لكل فئة بصمة مركزية ونطاقات min/max وquantile من أصوات التدريب فقط.
+5. يقيس البصمة بمقاييس متعددة: `local_shape`, `phase_axis`, `amplitude`, `derivative`, `interval`, `spectral`. كما يستخدم بصمات محلية متعددة المقاييس بأحجام `[7, 15, 31, 63, 127]` نقطة.
+6. يدرّب أوزان المقاييس الخاصة بكل فئة باستخدام Adam، ثم يقارن baseline بالنتيجة المتعلمة ويصدر مصفوفة الالتباس وتحليل الملفات الملتبسة.
+
+> تقسيم Springer/Schmidt في v4 هو تنفيذ Python مستوحى من العائلة المنهجية مع fallback عملي، وليس تشغيل MATLAB HSMM الأصلي حرفياً. الكود الأصلي محفوظ في `data/archives/Code.rar`.
+
+## بنية المستودع
 
 ```text
-heart-sound-signal-extraction-adam/
-├── notebooks/
-│   ├── 01_original_synthetic.ipynb
-│   ├── 02_real_audio_filters.ipynb
-│   ├── 02_real_audio_filters_executed.ipynb
-│   ├── 03_adam_optimized_real_audio.ipynb
-│   └── 03_adam_optimized_real_audio_executed.ipynb
-├── data/
-│   ├── archives/                 # original RAR archives and code archive
-│   ├── original_code/
-│   └── README.md
-├── results/                       # metrics, manifests, reports, Adam history
-├── docs/algorithm.md              # detailed algorithm explanation
-├── scripts/
-│   ├── extract_dataset.sh
-│   └── run_adam_notebook.sh
-├── src/README.md
-├── requirements.txt
-└── README.md
+notebooks/04_v4_fingerprint_springer_schmidt_cv.ipynb
+notebooks/04_v4_fingerprint_springer_schmidt_cv_executed.ipynb
+results/v4/                         # CSV وJSON للمعالجة وCV والأخطاء والأوزان
+results/                             # نتائج الإصدارات السابقة
+ data/archives/                       # أرشيفات البيانات والكود الأصلي
+ docs/algorithm.md                    # الشرح الرياضي والتشغيلي
+ scripts/                             # سكربتات الاستخراج والتشغيل
+ requirements.txt
 ```
 
-## Installation
-
-Python 3.10+ is recommended.
+## التثبيت
 
 ```bash
-git clone https://github.com/<YOUR_USERNAME>/heart-sound-signal-extraction-adam.git
+git clone https://github.com/oskar-77/heart-sound-signal-extraction-adam.git
 cd heart-sound-signal-extraction-adam
 python -m venv .venv
-source .venv/bin/activate       # Windows: .venv\\Scripts\\activate
+source .venv/bin/activate
 pip install -r requirements.txt
 python -m ipykernel install --user --name heart-sound-adam
 ```
 
-## Prepare the dataset
-
-The five RAR archives are in `data/archives/`. Extract them with a RAR-compatible extractor:
+استخرج الأرشيفات إلى `data/extracted/` عبر:
 
 ```bash
 bash scripts/extract_dataset.sh
 ```
 
-The expected result is 1,000 WAV files under `data/extracted/`, 200 per class. On Windows, use WinRAR or another current RAR extractor, then set the data path as described below.
-
-## Run the notebooks
-
-Start Jupyter:
-
-```bash
-jupyter lab
-```
-
-Open `notebooks/03_adam_optimized_real_audio.ipynb`. The notebook uses `/home/ubuntu/heart_sound_real_data` in the execution environment, but on another computer set the dataset path through:
+أو عيّن مسار البيانات:
 
 ```bash
 export HEART_SOUND_DATA_ROOT="$PWD/data/extracted"
 ```
 
-On Windows PowerShell:
-
-```powershell
-$env:HEART_SOUND_DATA_ROOT = "$PWD\\data\\extracted"
-```
-
-The notebook automatically performs cleaning, onset detection, rhythm measurement, temporal normalization, filter-band construction, Adam training, plots, confusion matrix, and CSV/JSON export.
-
-To execute it from the command line:
+## التشغيل
 
 ```bash
-bash scripts/run_adam_notebook.sh
+jupyter lab
 ```
 
-## Method in brief
+افتح دفتر v4 المنفذ أو أعد تشغيل `04_v4_fingerprint_springer_schmidt_cv.ipynb`. ينتج الدفتر الرسومات الأصلية الخاصة بالمقارنة، ورسومات المعالجة والبصمات، ومنحنى Adam، ومصفوفة الالتباس، وتحليل الأخطاء، والملفات التالية داخل `results/v4/`:
 
-Each recording is converted to mono, normalized, detrended, and passed through a smoothed energy envelope. The first sustained active region defines the sound onset. Envelope peaks estimate the beat period and BPM; the first approximately three periods are cropped and resampled to 512 points.
+- `v4_preprocessing_metrics.csv`
+- `v4_cross_validation.csv`
+- `v4_learned_metric_weights.csv`
+- `v4_error_analysis.csv`
+- `v4_train_manifest.csv` و`v4_test_manifest.csv`
+- `v4_adam_history.csv`
+- `v4_summary.json`
 
-Training recordings are overlaid by class. The central filter is the pointwise mean. The minimum and maximum curves define the full observed class range, while the 5th and 95th percentile curves provide a robust view. A baseline interval score is then compared with an Adam-trained model that uses shape, filter scores, BPM, three-beat duration, dominant frequency, and amplitude.
+## المصدر والتنبيه
 
-See [`docs/algorithm.md`](docs/algorithm.md) for the detailed mathematical and operational explanation.
-
-## Provenance and citation
-
-The original dataset and code were obtained from:
-
-- Original repository: https://github.com/yaseen21khan/Classification-of-Heart-Sound-Signal-Using-Multiple-Features-
-- Original paper: Yaseen, Son, and Kwon, “Classification of Heart Sound Signal Using Multiple Features,” *Applied Sciences*, 2018, 8(12), 2344. https://doi.org/10.3390/app8122344
-- Heart-sound segmentation reference used by the original code: https://physionet.org/content/hss/
-
-Please review the original repository and paper for attribution and redistribution terms before using the dataset in a new study.
-
-## License and medical disclaimer
-
-The repository preserves third-party archives and references. No new license is asserted over third-party data. Respect the original authors’ licenses and citation requirements. This software is for research and education only; it is not a medical device and does not provide a diagnosis.
+المصدر الأصلي للبيانات والكود هو [المستودع الأصلي](https://github.com/yaseen21khan/Classification-of-Heart-Sound-Signal-Using-Multiple-Features-) والبحث: Yaseen, Son, and Kwon, *Applied Sciences*, 2018, 8(12), 2344. يرجى احترام شروط النشر وإعادة التوزيع. المشروع بحثي وتعليمي فقط وليس جهازًا طبياً ولا يقدم تشخيصاً.

@@ -1,37 +1,61 @@
-# Algorithm details
+# تفاصيل الخوارزمية
 
-## 1. Dataset split
+## 1. تقسيم البيانات ومنع تسرب الاختبار
 
-The 1,000 WAV recordings are mapped to five labels: AS, MR, MS, MVP, and N. A stratified 80/20 split creates 160 training and 40 test recordings per class. Test files are not used to construct the filter bands.
+تُقرأ 1,000 إشارة WAV حقيقية في خمس فئات: AS وMR وMS وMVP وN. في v4 يُستخدم تقسيم طبقي ثابت بنسبة 40% تدريب و60% اختبار: 80 تسجيلًا لكل فئة في التدريب و120 في الاختبار. تُبنى البصمات وتُتعلم الأوزان من التدريب فقط، ثم يُستخدم الاختبار مرة واحدة للتقييم النهائي.
 
-## 2. Cleaning and onset detection
+## 2. التنظيف واكتشاف بداية الصوت
 
-Each WAV is converted to mono and amplitude-normalized. A short moving average of the signal is subtracted to reduce slow baseline drift. The absolute-value envelope is smoothed over approximately 25 ms. A conservative adaptive threshold is estimated from the beginning noise level, the lower envelope percentile, and a small fraction of the maximum envelope.
+يحوّل خط الأنابيب كل ملف إلى قناة واحدة، يزيل الانحياز البطيء، يطبع السعة، ثم يطبق band-pass تقريبيًا بين 25 و1000 Hz. بعد ذلك يحسب غلاف Hilbert وغلاف طاقة ناعمًا. يُقدّر الضجيج من بداية التسجيل وتُستخدم عتبة تكيفية لاكتشاف أول منطقة نشطة مستمرة؛ تُزال العينات السابقة والصمت اللاحق.
 
-The onset is the first short run of samples above that threshold. Samples before the onset and inactive tail samples are removed. This makes the time origin correspond to the first sustained heart sound instead of the beginning of the file.
+## 3. تحديد دورات القلب
 
-## 3. Rhythm and measurement
+يستخدم v4 كاشف قمم على غلاف الطاقة، مع حد أدنى للفصل بين القمم، لاختيار أحداث متسقة وتقدير فترة النبض وBPM. هذا تطبيق Python مستوحى من عائلة Springer/Schmidt المنهجية، وليس تشغيل MATLAB HSMM الأصلي حرفيًا. إذا لم توجد قمم كافية، يستخدم التنفيذ fallback لتقدير فترة الغلاف. في التجربة ظهرت طريقة القمم في 438 ملفًا وfallback في 562 ملفًا.
 
-Peaks in the smoothed energy envelope are detected with a minimum separation of 250 ms. The median valid peak spacing is the estimated beat period. BPM is calculated as `60 / period`. The target duration is three estimated periods. The notebook also records the dominant FFT frequency and the 95th-percentile absolute amplitude.
+تُستخدم الفترة المقدرة لتحديد نافذة تقارب ثلاث نبضات. يسجل التقرير BPM ومدة النبضات الثلاث والتردد المسيطر وسعة الإشارة، مع الاحتفاظ بطريقة التقسيم لكل ملف.
 
-## 4. Temporal normalization
+## 4. محور زمني موحد
 
-The segment starts at the detected onset and spans approximately three beats. Short segments are edge-padded; every segment is resampled to 512 points. Therefore every recording has the same comparison axis while its original duration and sampling rate remain in the preprocessing report.
+تبدأ النافذة من onset المكتشف وتمتد لثلاث فترات مقدرة. تُملأ النوافذ القصيرة عند الحواف ثم يعاد أخذ عيناتها إلى 1,024 نقطة. بذلك تصبح المسافة بين النقاط قابلة للمقارنة على محور زمني موحد، مع بقاء مدة التسجيل الأصلية وقياسات الإيقاع في تقرير المعالجة.
 
-## 5. Central filters and bounds
+## 5. الفلاتر المركزية والبصمات المحلية
 
-For each class, all normalized training signals are overlaid. The filter stores the pointwise mean, minimum, maximum, and robust 5th/95th percentile bands. The mean is the central filter. The min/max band shows the complete training range; the robust band makes the effect of outliers visible without replacing the requested extrema.
+لكل فئة تُراكب إشارات التدريب بعد المعالجة على المحور الموحد. الفلتر المركزي هو المتوسط النقطي، وتُحفظ حدود min/max والنطاقات الكمية لرؤية التباين والقيم الشاذة. لا تدخل إشارات الاختبار في هذه العملية.
 
-## 6. Interval baseline
+لتجنب الاعتماد على نقطة واحدة، تُستخرج بصمات محلية متعددة المقاييس بأحجام نافذة `[7, 15, 31, 63, 127]`. المقارنة ليست مجرد قرب سعة؛ بل تحافظ على شكل الإشارة وموقع الأحداث والمسافة الزمنية بين النقاط على نفس محور النبضة.
 
-A test signal receives one score per class based on how close it is to the central filter and how much of it lies within the class interval. This is a transparent baseline, but it cannot learn unequal importance across scales or features.
+## 6. المقاييس ودرجة التأثير
 
-## 7. Adam optimization
+يحسب v4 متجه مقاييس لكل تسجيل وفئة:
 
-The learned classifier receives 64 downsampled shape values, the five interval scores, BPM, three-beat duration, dominant frequency, and amplitude. A small tanh hidden layer and softmax output are optimized with Adam. Adam updates first and second moment estimates of the gradients, allowing the model to increase or reduce the influence of overlapping filter regions and the auxiliary measurements.
+- `local_shape`: تشابه الشكل المحلي عبر النوافذ متعددة المقاييس.
+- `phase_axis`: توافق مواضع الأحداث على المحور الزمني الموحد.
+- `amplitude`: توافق السعة والتطبيع.
+- `derivative`: توافق التغيرات والميل بين النقاط المتجاورة.
+- `interval`: نسبة النقاط الواقعة داخل نطاق الفلتر المركزي وحدوده.
+- `spectral`: توافق الخصائص الطيفية والتردد المسيطر.
 
-The notebook reports training loss, training accuracy, test accuracy, and a confusion matrix. In the executed experiment, interval scoring reached 41.0% test accuracy and Adam reached 78.5% on the same 200 held-out recordings.
+تُجمع درجات المقاييس إلى baseline شفاف. ويُحسب متوسط كل مقياس وأوزانه المتعلمة، ما يتيح تفسير درجة مساهمة كل مؤثر بدل اعتبار القرار صندوقًا أسود.
 
-## 8. Interpretation
+## 7. Adam والتحقق المتقاطع
 
-The result is a research experiment, not a medical diagnostic system. The training/test gap indicates some overfitting. A future study should use patient-level splits when patient identifiers are available, repeated stratified cross-validation, and comparison with MFCC+DWT plus SVM or a carefully regularized neural model.
+يستخدم المصنف مصفوفة أوزان خاصة بكل فئة ولكل مقياس. تُحسب logits من جداء متجه المقاييس مع أوزان الفئة، ثم softmax وخسارة cross-entropy مع regularization بسيط. يحدّث Adam العزم الأول والثاني للاتجاهات، فيزيد أو يقلل اعتماد القرار على الشكل أو الزمن أو السعة أو المشتقة أو النطاق أو الطيف.
+
+يُطبق 5-fold StratifiedKFold داخل مجموعة التدريب فقط. في تجربة v4 كان متوسط CV هو 67.0% بانحراف معياري 4.9%. بعد ذلك تُعاد ملاءمة الأوزان على التدريب الكامل وتُقاس مرة واحدة على الاختبار.
+
+## 8. نتائج v4 وتحليل الأخطاء
+
+| الطريقة | دقة الاختبار |
+|---|---:|
+| baseline للبصمات/الفواصل | 56.7% |
+| Adam لأوزان المقاييس | 57.2% |
+
+كانت دقة التدريب 68.5%، وعدد أخطاء الاختبار 257 من 600. أكثر الالتباسات تكرارًا كانت MVP→N بعدد 40، MR→AS بعدد 36، MS→N بعدد 35، وMR→MS بعدد 32. يحفظ الدفتر جدول كل خطأ مع الفئة الحقيقية والمتوقعة وهامش القرار، إضافة إلى مصفوفة الالتباس والرسومات المقارنة.
+
+التحسن المحدود من 56.7% إلى 57.2% مهم تشخيصيًا للمنهج: Adam لم يخفِ صعوبة الفصل في محور البصمات الحالي. الخطوات المنطقية التالية هي ربط التقسيم بهوية المريض إن توفرت، استخدام repeated CV، تحسين اكتشاف S1/S2، ومقارنة مضبوطة مع MFCC/DWT وSVM أو نموذج منتظم أقوى.
+
+## 9. قابلية إعادة الاختبار
+
+عند اختبار تسجيل جديد يجب تطبيق نفس المسار كاملًا: mono، إزالة الانحياز، التطبيع، band-pass، الأغلفة، قص الصمت، اكتشاف الفترة أو fallback، أخذ ثلاث نبضات، وإعادة أخذ العينات إلى 1,024 نقطة. لا يجوز مقارنة تسجيل خام مباشرة مع الفلاتر.
+
+هذا المشروع بحثي وتعليمي وليس نظام تشخيص طبي.
