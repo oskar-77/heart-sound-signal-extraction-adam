@@ -11,6 +11,7 @@ from scipy.io import wavfile
 from scipy.signal import butter, sosfiltfilt, hilbert, find_peaks, resample
 from sklearn.model_selection import train_test_split, StratifiedKFold
 from sklearn.cluster import KMeans
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, confusion_matrix, classification_report
 import matplotlib.pyplot as plt
 warnings.filterwarnings('ignore')
@@ -131,6 +132,21 @@ def record_scores(records,models):
         rows.append(np.array(vals))
     return np.array(rows)
 
+def record_score_details(records,models):
+    """Return one auditable vector per file/class and the selected prototype."""
+    rows=[]; selected=[]
+    for r in records:
+        vals=[]; choices=[]
+        for c in CLASSES:
+            ps=[]
+            for m in models[c]:
+                ss=[similarity(cy,m) for cy in r['cycles']]
+                ps.append(np.average(ss,axis=0,weights=r['quality']) if ss else np.zeros(5))
+            ps=np.asarray(ps); j=int(np.argmax(ps.mean(axis=1))) if len(ps) else -1
+            vals.append(ps[j] if j>=0 else np.zeros(5)); choices.append(j)
+        rows.append(np.asarray(vals)); selected.append(choices)
+    return np.asarray(rows),np.asarray(selected)
+
 def calibrate_scores(Xtr,Xte):
     """Calibrate each class/metric using training scores only.
 
@@ -157,6 +173,17 @@ def adam_train(X,y,epochs=250,lr=.025):
 def evaluate(X,y,W):
     logits=np.einsum('nkm,km->nk',X,W); pred=logits.argmax(1); return pred,{'accuracy':float(accuracy_score(y,pred)),'balanced_accuracy':float(balanced_accuracy_score(y,pred)),'macro_f1':float(f1_score(y,pred,average='macro')),'confusion_matrix':confusion_matrix(y,pred,labels=range(K)).tolist(),'report':classification_report(y,pred,target_names=CLASSES,output_dict=True,zero_division=0)}
 
+def run_pairwise(Xtr,ytr,Xte,yte,records_te):
+    pairs=[('MVP','MS'),('MS','MR'),('MVP','AS')]; rows=[]; coef_rows=[]; metric_names=['robust_probability','quantile_inside','shape','continuity','spectral']
+    for a,b in pairs:
+        ia,ib=C2I[a],C2I[b]; ma=ytr==ia; mb=ytr==ib; mt=(yte==ia)|(yte==ib)
+        X=np.vstack([Xtr[ma,ia,:]-Xtr[ma,ib,:],Xtr[mb,ia,:]-Xtr[mb,ib,:]]); y=np.r_[np.zeros(ma.sum(),dtype=int),np.ones(mb.sum(),dtype=int)]
+        Xt=Xte[mt,ia,:]-Xte[mt,ib,:]; yt=(yte[mt]==ib).astype(int)
+        clf=LogisticRegression(class_weight='balanced',max_iter=1000,random_state=SEED).fit(X,y); pred=clf.predict(Xt); cm=confusion_matrix(yt,pred,labels=[0,1])
+        rows.append({'pair':f'{a}_vs_{b}','train_n':len(y),'test_n':len(yt),'accuracy':float(accuracy_score(yt,pred)),'balanced_accuracy':float(balanced_accuracy_score(yt,pred)),'macro_f1':float(f1_score(yt,pred,average='macro')),'confusion_matrix':json.dumps(cm.tolist())})
+        for m,v in zip(metric_names,clf.coef_[0]): coef_rows.append({'pair':f'{a}_vs_{b}','metric':m,'coefficient':float(v)})
+    return pd.DataFrame(rows),pd.DataFrame(coef_rows)
+
 def main():
     t0=time.perf_counter(); paths=sorted(DATA.rglob('*.wav')); manifest=pd.DataFrame({'path':[str(p) for p in paths],'label':[label(p) for p in paths]})
     tr,te=train_test_split(manifest,train_size=TRAIN,stratify=manifest.label,random_state=SEED); tr=tr.sample(frac=1,random_state=SEED).reset_index(drop=True); te=te.sample(frac=1,random_state=SEED+1).reset_index(drop=True)
@@ -169,9 +196,17 @@ def main():
     qdf=pd.DataFrame(rows); qdf.to_csv(OUT/'cycle_quality.csv',index=False); qdf[qdf.n_cycles>0].to_csv(OUT/'cycle_quality_valid.csv',index=False)
     trr=[dict(path=x.path,label=x.label,**cache[x.path]) for _,x in tr.iterrows()]; ter=[dict(path=x.path,label=x.label,**cache[x.path]) for _,x in te.iterrows()]
     t_train=time.perf_counter(); models=build_models(trr); Xtr_raw=record_scores(trr,models); Xte_raw=record_scores(ter,models); Xtr,Xte=calibrate_scores(Xtr_raw,Xte_raw); ytr=np.array([C2I[r['label']] for r in trr]); yte=np.array([C2I[r['label']] for r in ter])
+    detail_tr,proto_tr=record_score_details(trr,models); detail_te,proto_te=record_score_details(ter,models); mu=Xtr_raw.mean(axis=0); sd=Xtr_raw.std(axis=0)+.05; detail_tr=(detail_tr-mu)/sd; detail_te=(detail_te-mu)/sd
+    detail_rows=[]
+    for records,details,protos,split in [(trr,detail_tr,proto_tr,'train'),(ter,detail_te,proto_te,'test')]:
+        for n,r in enumerate(records):
+            for ci,c in enumerate(CLASSES):
+                detail_rows.append({'split':split,'path':str(Path(r['path']).relative_to(ROOT)) if str(r['path']).startswith(str(ROOT)) else str(r['path']),'true':r['label'],'scored_class':c,'best_prototype':int(protos[n,ci]),'robust_probability':details[n,ci,0],'quantile_inside':details[n,ci,1],'shape':details[n,ci,2],'continuity':details[n,ci,3],'spectral':details[n,ci,4]})
+    pd.DataFrame(detail_rows).to_csv(OUT/'detailed_metric_scores.csv',index=False)
     np.savez(OUT/'calibrated_scores.npz',Xtr=Xtr,Xte=Xte,ytr=ytr,yte=yte)
     W,hist=adam_train(Xtr,ytr); training_seconds=time.perf_counter()-t_train
     t_test=time.perf_counter(); pred,metrics=evaluate(Xte,yte,W); testing_seconds=time.perf_counter()-t_test; hist.to_csv(OUT/'adam_history.csv',index=False); pd.DataFrame(W,index=CLASSES,columns=['robust_probability','quantile_inside','shape','continuity','spectral']).to_csv(OUT/'learned_metric_weights.csv')
+    pair_summary,pair_coeff=run_pairwise(Xtr,ytr,Xte,yte,ter); pair_summary.to_csv(OUT/'pairwise_summary.csv',index=False); pair_coeff.to_csv(OUT/'pairwise_coefficients.csv',index=False)
     baseline_pred=np.mean(Xte,axis=2).argmax(1); baseline_metrics={'accuracy':float(accuracy_score(yte,baseline_pred)),'balanced_accuracy':float(balanced_accuracy_score(yte,baseline_pred)),'macro_f1':float(f1_score(yte,baseline_pred,average='macro'))}
     cv_start=time.perf_counter(); cv_rows=[]; all_records=trr+ter; all_y=np.array([C2I[r['label']] for r in all_records]); skf=StratifiedKFold(n_splits=5,shuffle=True,random_state=SEED)
     for fold,(ia,ib) in enumerate(skf.split(np.zeros(len(all_records)),all_y),1):
