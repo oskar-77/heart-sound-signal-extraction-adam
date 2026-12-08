@@ -7,7 +7,7 @@ corrector learns which regional metric patterns resolve class overlap.
 All prototype fitting, calibration and model selection are training-only.
 """
 from pathlib import Path
-import os, json, time, platform, sys, copy, warnings
+import os, json, time, platform, sys, copy, warnings, resource
 import numpy as np, pandas as pd
 from sklearn.model_selection import train_test_split, StratifiedKFold
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score, confusion_matrix, recall_score
@@ -79,23 +79,23 @@ def prepare(a,b,tight=.85,boost=1.25):
 
 def main():
     t0=time.perf_counter(); paths=sorted(DATA.rglob('*.wav')); manifest=pd.DataFrame({'path':[str(p) for p in paths],'label':[label(p) for p in paths]}); tr,te=train_test_split(manifest,train_size=.70,stratify=manifest.label,random_state=SEED); tr=tr.sample(frac=1,random_state=SEED).reset_index(drop=True); te=te.sample(frac=1,random_state=SEED+1).reset_index(drop=True)
-    cache={}; qr=[]
+    t_extract=time.perf_counter(); cache={}; qr=[]
     for p in paths:
         d=extract(p); cache[str(p)]=d; qr.append({'path':str(p.relative_to(ROOT)),'label':label(p),'n_cycles':len(d['cycles']),'mean_quality':float(np.mean(d['quality'])) if d['quality'] else 0,'bpm':d['bpm']})
-    pd.DataFrame(qr).to_csv(OUT/'cycle_quality.csv',index=False); trr=records_from(tr.path.tolist(),cache); ter=records_from(te.path.tolist(),cache); ytr=np.array([C2I[x['label']] for x in trr]); yte=np.array([C2I[x['label']] for x in ter])
+    extract_seconds=time.perf_counter()-t_extract; pd.DataFrame(qr).to_csv(OUT/'cycle_quality.csv',index=False); trr=records_from(tr.path.tolist(),cache); ter=records_from(te.path.tolist(),cache); ytr=np.array([C2I[x['label']] for x in trr]); yte=np.array([C2I[x['label']] for x in ter])
     settings=[('tight085_cont125',.85,1.25),('tight070_cont150',.70,1.50),('tight090_cont125',.90,1.25)]
-    skf=StratifiedKFold(n_splits=5,shuffle=True,random_state=SEED); rows=[]
+    t_cv=time.perf_counter(); skf=StratifiedKFold(n_splits=5,shuffle=True,random_state=SEED); rows=[]
     for name,tight,boost in settings:
         for fold,(ia,ib) in enumerate(skf.split(np.zeros(len(trr)),ytr),1):
             Xa,Xb=prepare([trr[i] for i in ia],[trr[i] for i in ib],tight,boost)
             for alg,model in candidates().items():
                 model.fit(Xa,ytr[ia]); p=model.predict(Xb); rows.append({'setting':name,'algorithm':alg,'fold':fold,**metrics(ytr[ib],p)})
-    cv=pd.DataFrame(rows); cv.to_csv(OUT/'cross_validation.csv',index=False); cvs=cv.groupby(['setting','algorithm'])[['accuracy','balanced_accuracy','macro_f1']].agg(['mean','std']).reset_index(); cvs.columns=['setting','algorithm']+[f'{a}_{b}' for a,b in cvs.columns.tolist()[2:]]; cvs=cvs.sort_values(['macro_f1_mean','balanced_accuracy_mean','accuracy_mean'],ascending=False).reset_index(drop=True); cvs.to_csv(OUT/'cross_validation_summary.csv',index=False); chosen=cvs.iloc[0]; setting=str(chosen.setting); algname=str(chosen.algorithm); settingmap={x[0]:(x[1],x[2]) for x in settings}; tight,boost=settingmap[setting]
-    Xtr,Xte=prepare(trr,ter,tight,boost); final=[]; rec=[]; fitted={}
+    cv_seconds=time.perf_counter()-t_cv; cv=pd.DataFrame(rows); cv.to_csv(OUT/'cross_validation.csv',index=False); cvs=cv.groupby(['setting','algorithm'])[['accuracy','balanced_accuracy','macro_f1']].agg(['mean','std']).reset_index(); cvs.columns=['setting','algorithm']+[f'{a}_{b}' for a,b in cvs.columns.tolist()[2:]]; cvs=cvs.sort_values(['macro_f1_mean','balanced_accuracy_mean','accuracy_mean'],ascending=False).reset_index(drop=True); cvs.to_csv(OUT/'cross_validation_summary.csv',index=False); chosen=cvs.iloc[0]; setting=str(chosen.setting); algname=str(chosen.algorithm); settingmap={x[0]:(x[1],x[2]) for x in settings}; tight,boost=settingmap[setting]
+    t_prepare=time.perf_counter(); Xtr,Xte=prepare(trr,ter,tight,boost); prepare_seconds=time.perf_counter()-t_prepare; final=[]; rec=[]; fitted={}; fit_seconds=0.0; test_seconds=0.0
     for alg,model in candidates().items():
-        model.fit(Xtr,ytr); p=model.predict(Xte); fitted[alg]=model; final.append({'setting':setting,'algorithm':alg,'split':'test',**metrics(yte,p),'confusion_matrix':json.dumps(confusion_matrix(yte,p,labels=range(K)).tolist())}); rec += [{'setting':setting,'algorithm':alg,'class':c,'recall':float(r)} for c,r in zip(CLASSES,recall_score(yte,p,labels=range(K),average=None,zero_division=0))]
+        t_fit=time.perf_counter(); model.fit(Xtr,ytr); fit_seconds+=time.perf_counter()-t_fit; t_test=time.perf_counter(); p=model.predict(Xte); test_seconds+=time.perf_counter()-t_test; fitted[alg]=model; final.append({'setting':setting,'algorithm':alg,'split':'test',**metrics(yte,p),'confusion_matrix':json.dumps(confusion_matrix(yte,p,labels=range(K)).tolist())}); rec += [{'setting':setting,'algorithm':alg,'class':c,'recall':float(r)} for c,r in zip(CLASSES,recall_score(yte,p,labels=range(K),average=None,zero_division=0))]
     finaldf=pd.DataFrame(final); finaldf.to_csv(OUT/'test_comparison.csv',index=False); pd.DataFrame(rec).to_csv(OUT/'test_recall_by_class.csv',index=False); p=fitted[algname].predict(Xte); pd.DataFrame({'path':te.path,'true':te.label,'predicted':[CLASSES[i] for i in p],'correct':p==yte}).to_csv(OUT/'winner_test_predictions.csv',index=False)
-    report={'version':'v6.3-regionwise-corrector','adam_used':False,'correction_type':'supervised region-wise boosting corrector','regions':REGIONS,'feature_layout':'class x 4 temporal regions x 5 local metrics + continuity margins + temporal continuity differences','selection_rule':'highest 5-fold training-CV macro_f1 mean, then balanced_accuracy and accuracy','n_train':len(tr),'n_test':len(te),'settings':{n:{'tightening_factor':t,'continuity_boost':b} for n,t,b in settings},'selected_setting':setting,'selected_algorithm':algname,'selected_cv_metrics':chosen.to_dict(),'cv_summary':cvs.to_dict('records'),'selected_test_metrics':finaldf[finaldf.algorithm==algname].iloc[0].to_dict(),'all_test_results':finaldf.to_dict('records'),'runtime_seconds':round(time.perf_counter()-t0,3),'python':sys.version,'platform':platform.platform(),'processor':platform.processor(),'cpu_count':os.cpu_count()}
+    usage=resource.getrusage(resource.RUSAGE_SELF); report={'version':'v6.3-regionwise-corrector','adam_used':False,'correction_type':'supervised region-wise boosting corrector','regions':REGIONS,'feature_layout':'class x 4 temporal regions x 5 local metrics + continuity margins + temporal continuity differences','selection_rule':'highest 5-fold training-CV macro_f1 mean, then balanced_accuracy and accuracy','n_train':len(tr),'n_test':len(te),'settings':{n:{'tightening_factor':t,'continuity_boost':b} for n,t,b in settings},'selected_setting':setting,'selected_algorithm':algname,'selected_cv_metrics':chosen.to_dict(),'cv_summary':cvs.to_dict('records'),'selected_test_metrics':finaldf[finaldf.algorithm==algname].iloc[0].to_dict(),'all_test_results':finaldf.to_dict('records'),'phase_seconds':{'cycle_extraction':round(extract_seconds,3),'cross_validation_training_and_scoring':round(cv_seconds,3),'final_feature_preparation':round(prepare_seconds,3),'final_model_fitting_all_three':round(fit_seconds,3),'final_prediction_all_three':round(test_seconds,3),'total':round(time.perf_counter()-t0,3)},'resource_usage':{'max_rss_mb':round(usage.ru_maxrss/1024,2),'user_cpu_seconds':round(usage.ru_utime,3),'system_cpu_seconds':round(usage.ru_stime,3)},'software':{'python':sys.version,'numpy':np.__version__,'pandas':pd.__version__,'scikit_learn':__import__('sklearn').__version__,'scipy':__import__('scipy').__version__},'platform':platform.platform(),'processor':platform.processor(),'cpu_count':os.cpu_count()}
     with open(OUT/'v6_3_summary.json','w') as f: json.dump(report,f,indent=2,ensure_ascii=False)
     print(json.dumps(report,indent=2,ensure_ascii=False))
 if __name__=='__main__': main()
