@@ -168,7 +168,7 @@
       "confusion_matrix": "[[58, 1, 0, 1, 0], [1, 58, 0, 1, 0], [0, 3, 55, 2, 0], [3, 0, 2, 55, 0], [0, 1, 0, 1, 58]]"
     }
   ],
-  "runtime_seconds": 386.561,
+  "runtime_seconds": 385.094,
   "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
   "platform": "Linux-6.18.38+-aarch64-with-glibc2.39",
   "processor": "aarch64",
