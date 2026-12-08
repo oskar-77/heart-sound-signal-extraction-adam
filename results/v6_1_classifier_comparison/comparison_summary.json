@@ -226,10 +226,10 @@
       "std_accuracy": 0.023822258499143212,
       "mean_balanced_accuracy": 0.734,
       "mean_macro_f1": 0.7287716915252572,
-      "runtime_seconds": 68.631
+      "runtime_seconds": 69.722
     }
   },
-  "runtime_seconds": 20.343,
+  "runtime_seconds": 20.698,
   "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
   "platform": "Linux-6.18.38+-aarch64-with-glibc2.39",
   "processor": "aarch64",
