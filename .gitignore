@@ -5,5 +5,7 @@ __pycache__/
 .vscode/
 # Extracted audio is generated locally from data/archives
 data/extracted/
+# External datasets are downloaded locally and are not committed.
+data/external/
 # Local execution artifacts
 *.log
